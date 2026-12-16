@@ -5,14 +5,25 @@ const CHUNK = 64 * 1024;
 
 const joined = location.hash.slice(1);
 const role = /^[a-f0-9]{32}$/.test(joined) ? "guest" : "host";
-const room = role === "guest" ? joined
-  : sessionStorage.room || (sessionStorage.room = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
+let room = role === "guest" ? joined : sessionStorage.room || (sessionStorage.room = hex(16));
+let ended = false, helloSeenAt = 0, slow;
 
 let pc, channel, peer, pending = [], offeredAt = 0;
-const me = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const me = hex(8);
 const open = () => channel?.readyState === "open";
 const status = (t) => ($("status").textContent = t);
 const other = role === "host" ? "guest" : "host";
+
+// Barre de chargement : avance à chaque étape réelle de la connexion
+function loading(pct, text) {
+  clearTimeout(slow);
+  $("loading").hidden = !pct;
+  if (!pct) return;
+  $("load-bar").style.width = pct + "%";
+  $("load-text").textContent = text;
+  slow = setTimeout(() => ($("load-text").textContent = "C'est plus long que prévu. Mettez les deux appareils sur le même Wi-Fi."), 15000);
+}
 
 // Mise en relation : on dépose et on relève de petits messages sur /api/signal
 const signal = (msg) =>
@@ -21,7 +32,7 @@ const signal = (msg) =>
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function connect() {
   let helloAt = 0;
-  for (;;) {
+  while (!ended) {
     // une fois connecté, seul l'ordinateur vérifie de temps en temps qu'aucun téléphone n'est revenu
     if (open() && (role === "guest" || document.hidden)) {
       await wait(2000);
@@ -31,6 +42,7 @@ async function connect() {
       if (role === "guest" && !open() && Date.now() - helloAt > 8000) {
         helloAt = Date.now();
         await signal({ type: "hello", id: me });
+        if ($("loading").hidden) loading(30, "Recherche de l'ordinateur…");
       }
       const res = await fetch(`/api/signal?room=${room}&role=${role}`);
       if (!res.ok) throw new Error(res.status);
@@ -40,7 +52,9 @@ async function connect() {
       status("Service de connexion indisponible. Nouvel essai…");
       await wait(5000);
     }
-    await wait(open() ? 15000 : 1500);
+    // rapide pendant qu'on se connecte, plus lent en attente pour économiser le quota gratuit
+      const was = open(), until = Date.now() + (was ? 15000 : role === "guest" || Date.now() - helloSeenAt < 20000 ? 300 : 1000);
+      do await wait(250); while (Date.now() < until && open() === was && !ended);
   }
 }
 
@@ -52,15 +66,18 @@ function newPeer() {
   p.onconnectionstatechange = () => {
     if (p !== pc || p.connectionState !== "failed") return;
     status("Connexion impossible. Essayez avec les deux appareils sur le même Wi-Fi.");
+    loading(0);
   };
 }
 
 async function onSignal(m) {
+  if (ended) return;
   if (m.type === "hello") {
     // même téléphone : ne pas recommencer une connexion ouverte ou en cours
     if (m.id === peer && (open() || Date.now() - offeredAt < 20000)) return;
     peer = m.id;
-    offeredAt = Date.now();
+    offeredAt = helloSeenAt = Date.now();
+    loading(40, "Téléphone détecté, connexion…");
     newPeer();
     setup(pc.createDataChannel("files"));
     await pc.setLocalDescription();
@@ -72,7 +89,11 @@ async function onSignal(m) {
   if (m.type === "sdp") {
     if (m.sdp.type === "offer") {
       if (open()) return;
+      loading(65, "Ordinateur trouvé, connexion…");
+      // garder les adresses arrivées avant l'offre
+      const early = pending;
       newPeer();
+      pending = early;
       pc.ondatachannel = (e) => setup(e.channel);
     }
     await pc.setRemoteDescription(m.sdp);
@@ -80,7 +101,8 @@ async function onSignal(m) {
     if (m.sdp.type === "offer") {
       await pc.setLocalDescription();
       await signal({ type: "sdp", id: me, sdp: pc.localDescription });
-    }
+      if (!open()) loading(85, "Ouverture du canal direct…");
+    } else if (!open()) loading(85, "Ouverture du canal direct…");
   } else if (m.type === "ice") {
     pc?.remoteDescription ? await pc.addIceCandidate(m.candidate) : pending.push(m.candidate);
   }
@@ -97,10 +119,13 @@ function setup(ch) {
   };
   ch.onopen = () => {
     status("● Connecté");
+    loading(0);
+    $("leave").hidden = false;
     document.body.classList.add("on");
     $("host").hidden = true;
     $("share").hidden = false;
     ready(true);
+    if (role === "host") ch.send(JSON.stringify({ type: "tab", tab: current }));
   };
   ch.onclose = () => {
     if (ch !== channel) return;
@@ -108,28 +133,32 @@ function setup(ch) {
     document.body.classList.remove("on");
     acked?.(false);
     file?.row.fail();
+    if (file) $("incoming").hidden = true;
     ready(false);
     peer = null;
-    if (role === "host") {
-      $("host").hidden = false;
-      $("share").hidden = true;
-    }
+    $("leave").hidden = true;
+    if (role === "host") showHost();
   };
   ch.onmessage = ({ data }) => {
     if (data === "ok") return acked?.(true); // l'autre appareil confirme la réception
     if (typeof data === "string") {
       const meta = JSON.parse(data);
-      file = { ...meta, parts: [], got: 0, row: addRow("inbox", meta.name) };
+      if (meta.type === "bye") return disconnect(false);
+      // l'autre appareil a changé d'onglet : on prend le rôle complémentaire
+      if (meta.type === "tab") return show(meta.tab === "send" ? "recv" : "send");
+      file = { ...meta, parts: [], got: 0, row: addRow("inbox", meta.name), ring: xfer("incoming", "Réception en cours…") };
     } else if (file) {
       file.parts.push(data);
       file.got += data.byteLength;
       file.row.progress(file.got / file.size);
+      file.ring(file.got / file.size);
     }
     if (file && file.got >= file.size) {
       const url = URL.createObjectURL(new Blob(file.parts, { type: file.mime }));
       file.row.done(url, file.name);
       $("stage").replaceChildren(preview(url, file.mime, file.name));
       ch.send("ok");
+      xferDone("incoming", "Reçu !");
       if ($("recv-panel").hidden) {
         $("badge").textContent = ++unread;
         $("badge").hidden = false;
@@ -162,6 +191,30 @@ function addRow(list, name) {
   };
 }
 
+// Anneau de progression, commun à l'envoi et à la réception
+const timers = {};
+function xfer(id, title) {
+  const box = $(id);
+  clearTimeout(timers[id]);
+  box.hidden = false;
+  box.classList.remove("done");
+  box.querySelector("span").textContent = title;
+  const set = (v) => {
+    const pct = Math.min(100, Math.round(v * 100));
+    box.querySelector(".fg").style.strokeDashoffset = 100 - pct;
+    box.querySelector("b").textContent = pct + " %";
+  };
+  set(0);
+  return set;
+}
+function xferDone(id, title) {
+  const box = $(id);
+  box.classList.add("done");
+  box.querySelector("b").textContent = "✓";
+  box.querySelector("span").textContent = title;
+  timers[id] = setTimeout(() => (box.hidden = true), 900);
+}
+
 function preview(url, mime, name) {
   const kind = mime.split("/")[0];
   if (kind === "image" || kind === "video" || kind === "audio") {
@@ -182,8 +235,9 @@ function preview(url, mime, name) {
 }
 
 // Onglets Envoyer / Recevoir
-let unread = 0;
+let unread = 0, current;
 function show(tab) {
+  current = tab;
   for (const t of ["send", "recv"]) {
     $(`${t}-panel`).hidden = t !== tab;
     $(`tab-${t}`).setAttribute("aria-selected", t === tab);
@@ -193,8 +247,41 @@ function show(tab) {
     $("badge").hidden = true;
   }
 }
-$("tab-send").onclick = () => show("send");
-$("tab-recv").onclick = () => show("recv");
+function choose(tab) {
+  show(tab);
+  if (open()) channel.send(JSON.stringify({ type: "tab", tab }));
+}
+$("tab-send").onclick = () => choose("send");
+$("tab-recv").onclick = () => choose("recv");
+
+// Déconnexion, demandée ici ou par l'autre appareil
+function disconnect(notify) {
+  const ch = channel, p = pc;
+  if (!ch) return;
+  if (notify && ch.readyState === "open") ch.send(JSON.stringify({ type: "bye" }));
+  ch.onclose(); // interrompt les transferts en cours
+  channel = null;
+  ch.close();
+  setTimeout(() => p.close(), 500); // laisse partir le message d'au revoir
+  loading(0);
+  if (role === "host") {
+    // nouveau code : l'ancien téléphone ne peut pas revenir
+    room = sessionStorage.room = hex(16);
+    helloSeenAt = 0;
+    drawQR();
+    status("En attente du téléphone…");
+  } else {
+    ended = true;
+    status("Déconnecté. Scannez à nouveau le code.");
+  }
+}
+$("leave").onclick = () => disconnect(true);
+
+// Écran du code ; les fichiers déjà reçus restent accessibles en dessous
+function showHost() {
+  $("host").hidden = false;
+  $("share").hidden = !$("inbox").children.length;
+}
 
 // Envoi : une pile de fichiers, envoyés un par un
 let deck = [], busy = false, acked, shown;
@@ -205,7 +292,6 @@ function render() {
   const some = deck.length > 0;
   $("card").hidden = $("send").hidden = $("hint").hidden = !some;
   $("choose").hidden = some;
-  $("flight").hidden = true;
   $("card").replaceChildren();
   if (some) $("card").append(preview((shown = URL.createObjectURL(deck[0])), deck[0].type, deck[0].name));
   $("all").textContent = `Tout envoyer (${deck.length})`;
@@ -217,14 +303,12 @@ async function launch() {
   busy = true;
   const f = deck[0];
   const row = addRow("sent", f.name);
+  const ring = xfer("flight", "Envoi en cours…");
   const progress = (v) => {
     row.progress(v);
-    $("bar").value = v;
-    $("percent").textContent = `Envoi en cours… ${Math.min(100, Math.round(v * 100))} %`;
+    ring(v);
   };
   $("drop").classList.add("sending");
-  $("flight").hidden = false;
-  progress(0);
   navigator.vibrate?.(40);
   let ok = false;
   try {
@@ -236,8 +320,14 @@ async function launch() {
     await seen;
   } catch {}
   $("drop").classList.remove("sending");
-  if (ok) deck.shift();
-  else row.fail();
+  if (ok) {
+    xferDone("flight", "Envoyé !");
+    await wait(700);
+    deck.shift();
+  } else {
+    $("flight").hidden = true;
+    row.fail();
+  }
   busy = false;
   render();
   return ok;
@@ -272,8 +362,14 @@ addEventListener("pointerup", (e) => {
 });
 
 let lastFlick = 0;
-function onMotion({ acceleration: m }) {
-  if (m && Math.hypot(m.x || 0, m.y || 0, m.z || 0) > 18 && Date.now() - lastFlick > 1500) {
+// seuil plus bas hors iPhone : le geste n'y déclenchait pas l'envoi
+const FLICK = window.DeviceMotionEvent?.requestPermission ? 18 : 12;
+function onMotion({ acceleration: a, accelerationIncludingGravity: g }) {
+  let force = 0;
+  if (a && a.x !== null) force = Math.hypot(a.x, a.y, a.z);
+  // certains Android ne donnent que la mesure avec la pesanteur : on la retire
+  else if (g && g.x !== null) force = Math.abs(Math.hypot(g.x, g.y, g.z) - 9.81);
+  if (force > FLICK && Date.now() - lastFlick > 1500) {
     lastFlick = Date.now();
     launch();
   }
@@ -314,17 +410,22 @@ async function send(f, row) {
   row.done();
 }
 
-if (role === "host") {
+function drawQR() {
   const link = `${location.origin}/#${room}`;
   const qr = qrcode(0, "M");
   qr.addData(link);
   qr.make();
   $("qr").innerHTML = qr.createSvgTag({ scalable: true });
+  $("copy").textContent = "Copier le lien";
   $("copy").onclick = () => navigator.clipboard.writeText(link).then(() => ($("copy").textContent = "Lien copié"));
+}
+if (role === "host") {
+  drawQR();
   $("host").hidden = false;
   status("En attente du téléphone…");
 } else {
-  status("Connexion à l'ordinateur…");
+  status("Connexion…");
+  loading(10, "Connexion à l'ordinateur…");
 }
 addEventListener("hashchange", () => location.reload());
 connect();

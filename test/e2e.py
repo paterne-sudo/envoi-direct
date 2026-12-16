@@ -1,5 +1,5 @@
 # Lancer `npm run dev` puis `python3 test/e2e.py`
-import hashlib, os, tempfile
+import hashlib, os, tempfile, time
 from playwright.sync_api import sync_playwright
 d = tempfile.mkdtemp()
 files = []
@@ -38,4 +38,36 @@ with sync_playwright() as s:
             tel.locator("#inbox li", has_text=os.path.basename(p)).locator("a").click()
         assert h(dl.value.path()) == h(p), p
     print("ordinateur -> téléphone OK")
+    big = os.path.join(d, "gros.bin"); open(big, "wb").write(os.urandom(60_000_000))
+    pc.wait_for_selector("#flight", state="hidden"); pc.wait_for_selector("#choose", state="visible")
+    pc.set_input_files("#files", [big]); pc.click("#send")
+    tel.wait_for_function("!!document.querySelector('#incoming:not([hidden]):not(.done)')")
+    pc.wait_for_timeout(350)
+    pc.locator("#drop").screenshot(path="/tmp/send.png")
+    tel.locator(".stagewrap").screenshot(path="/tmp/recv.png")
+    pc.wait_for_function("!document.querySelector('#drop').classList.contains('sending')", timeout=60000)
+    tel.wait_for_function("document.querySelectorAll('#inbox a').length === 4", timeout=60000)
+    for page, tab, other, want in [(pc, "send", tel, "recv"), (pc, "recv", tel, "send"), (tel, "send", pc, "recv"), (tel, "recv", pc, "send")]:
+        page.click(f"#tab-{tab}")
+        other.wait_for_selector(f"#tab-{want}[aria-selected=true]", timeout=5000)
+    print("onglets synchronisés OK")
+    tel.click("#leave")
+    pc.wait_for_selector("#host", state="visible", timeout=5000)
+    new = pc.evaluate("sessionStorage.room")
+    assert new != room and pc.locator("#inbox a").count() == 6
+    tel.wait_for_selector("#files:disabled", state="attached")
+    print("déconnexion OK")
+    tel2 = b.new_context(viewport={"width": 390, "height": 800}).new_page()
+    start = time.time()
+    tel2.goto("http://localhost:8787/#" + new)
+    tel2.wait_for_selector("#files:enabled", state="attached", timeout=20000)
+    print(f"connexion en {time.time() - start:.1f} s (local)")
+    tel2.screenshot(path="/tmp/tel.png")
+    pc.click("#leave")
+    tel2.wait_for_selector("#files:disabled", state="attached", timeout=5000)
+    print("déconnexion depuis l'ordinateur OK")
+    tel3 = b.new_context(viewport={"width": 390, "height": 800}).new_page()
+    tel3.goto("http://localhost:8787/#" + "0" * 32)
+    tel3.wait_for_timeout(1200)
+    tel3.screenshot(path="/tmp/load.png")
     b.close()

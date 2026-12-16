@@ -1,0 +1,14 @@
+name = "envoi-direct"
+main = "src/worker.js"
+compatibility_date = "2026-06-01"
+
+[assets]
+directory = "public"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

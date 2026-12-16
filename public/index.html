@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Envoi direct</title>
+<style>
+  *{box-sizing:border-box} [hidden]{display:none!important}
+  body{margin:0;min-height:100dvh;font:16px system-ui,sans-serif;text-align:center;overflow-x:hidden}
+  main{max-width:960px;margin:auto;padding:16px}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  h1{font-size:18px;margin:0;white-space:nowrap} #status{font-size:13px;margin:0;padding:10px 16px;border-radius:99px}
+  button,.pick{font:600 16px system-ui,sans-serif;border:0;border-radius:99px;padding:16px 26px;cursor:pointer;display:inline-block}
+  img,video{max-width:100%;max-height:100%;object-fit:contain;border-radius:20px;-webkit-user-drag:none}
+  .doc{font-size:64px;word-break:break-all;padding:16px} .doc small{display:block;font:15px system-ui,sans-serif}
+  /* Ordinateur : sombre, halos verts */
+  .host{color:#fff;background:radial-gradient(circle at 0 0,#8bbf1a66,transparent 32%),radial-gradient(circle at 100% 100%,#a3c41a77,transparent 36%),#121312}
+  .host header{background:#ffffff0f;border:1px solid #ffffff22;border-radius:99px;padding:8px 8px 8px 24px;max-width:600px;margin:auto}
+  .host h1::before{content:"➚ ";color:#a8ff8a}
+  .host #status{background:#a8ff8a;color:#101510;font-weight:600;box-shadow:0 0 24px #a8ff8a66}
+  .host h2{font-size:clamp(28px,4vw,40px);margin:40px 0 8px} .host .sub{color:#aaa;margin:0 0 28px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;align-items:stretch;text-align:left}
+  .step{background:#ffffff0d;border-radius:26px;padding:22px;border:1px solid transparent}
+  .step b{color:#c4f5a8} .step h3{font-size:24px;margin:8px 0} .step p{color:#aaa;margin:0;font-size:14px}
+  .step.main{border-color:#c4f5a888;text-align:center}
+  #qr{background:#fff;border-radius:18px;padding:8px;max-width:210px;margin:14px auto} #qr svg{display:block;width:100%;height:auto}
+  #copy{background:#a8ff8a22;color:#c4f5a8;padding:10px 20px;font-size:14px}
+  
+  
+  
+  
+  
+   
+  .pick.off{opacity:.4}
+  /* Onglets Envoyer / Recevoir */
+  #tabs{display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:800px;margin:56px auto 36px}
+  #tabs button{padding:20px 8px;font-size:19px;border-radius:24px;background:#ffffff14;color:inherit;border:2px solid #ffffff33;transition:.2s}
+  #tabs button[aria-selected=true]{background:#a8ff8a;border-color:#a8ff8a;color:#101510;box-shadow:0 10px 30px #a8ff8a55}
+  
+  
+  #badge{display:inline-block;min-width:22px;margin-left:8px;border-radius:99px;background:#ff5a5f;color:#fff;font-size:13px;line-height:22px}
+  .box,#stage{width:min(100%,800px);aspect-ratio:16/10;margin:0 auto;padding:16px;border-radius:30px;background:#ffffff33;border:1px solid #ffffff55;display:grid;place-items:center;grid-template:100%/100%;overflow:hidden;position:relative}
+  
+  #drop{cursor:pointer;border:2px dashed #ffffff88} 
+  #drop.over{background:#a8ff8a33}
+  .empty{margin:0;font-weight:600} .empty svg{display:block;width:96px;margin:0 auto 12px} .empty small{display:block;font-weight:400;opacity:.7;margin-top:6px}
+  #card,#stage{min-height:0} #card{width:100%;height:100%;display:grid;place-items:center;grid-template:100%/100%}
+  #card>*,#stage>*{min-width:0;min-height:0;width:100%;height:100%;object-fit:contain}
+  #card>audio,#stage>audio{height:54px} #card>.doc,#stage>.doc,#stage>.empty{width:auto;height:auto}
+  #stage>*{animation:land .6s cubic-bezier(.2,1.3,.4,1)}
+  @keyframes land{from{transform:translateY(70vh) scale(.4);opacity:0}}
+  .sending #card>*{animation:fly 1.1s ease-in infinite}
+  @keyframes fly{0%{transform:none;opacity:1}75%{transform:translateY(-90%) scale(.35);opacity:0}76%{transform:translateY(30%) scale(.8);opacity:0}100%{transform:none;opacity:1}}
+  #flight{position:absolute;left:16px;right:16px;bottom:14px;padding:10px 16px;border-radius:18px;background:#101510dd;color:#fff;font-size:14px}
+  #flight progress{display:block;width:100%;accent-color:#a8ff8a}
+  .actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:16px 0}
+  #send,.pick{background:#a8ff8a;color:#101510} 
+  #all,#motion,.ghost{background:#ffffff1f;color:#fff} 
+  #hint{margin:14px 0 0;font-size:14px;opacity:.7}
+  ul.files{list-style:none;padding:0;display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+  .files li{border-radius:18px;padding:12px 16px;font-size:13px;max-width:230px;word-break:break-all;background:#ffffff12}
+  .files a{display:inline-block;margin-top:8px;padding:8px 18px;border-radius:99px;background:#a8ff8a;color:#101510;font-weight:600;text-decoration:none}
+   
+  .files progress{width:100%}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body class="host">
+<main>
+<header><h1>Envoi direct</h1><p id="status" role="status">Démarrage…</p></header>
+<div id="host" hidden>
+  <h2>Entre téléphone et ordinateur, d'un geste</h2>
+  <p class="sub">Photos, vidéos, audios et documents, sans abonnement.</p>
+  <div class="steps">
+    <div class="step"><b>Étape 1</b><h3>Choisissez</h3><p>Ouvrez le lien sur votre téléphone et sélectionnez vos fichiers.</p></div>
+    <div class="step main"><b>Scannez pour commencer</b><div id="qr"></div><button id="copy">Copier le lien</button></div>
+    <div class="step"><b>Étape 2</b><h3>Lancez</h3><p>Envoyez du téléphone vers l'ordinateur, ou l'inverse.</p></div>
+  </div>
+</div>
+<div id="share" hidden>
+  <div id="tabs" role="tablist">
+    <button id="tab-send" role="tab">⬆ Envoyer</button>
+    <button id="tab-recv" role="tab">⬇ Recevoir<span id="badge" hidden></span></button>
+  </div>
+  <section id="send-panel">
+    <div class="box" id="drop">
+      <p class="empty" id="choose"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg>Choisissez vos fichiers<small>Photos, vidéos, audios, documents</small></p>
+      <div id="card" hidden></div>
+      <div id="flight" hidden><span id="percent" role="status"></span><progress id="bar" max="1" value="0"></progress></div>
+    </div>
+    <p id="hint" hidden></p>
+    <div class="actions">
+      <button id="send" hidden>Envoyer</button>
+      <button id="all" hidden>Tout envoyer</button>
+      <label class="pick off" id="pick">Choisir des fichiers<input id="files" type="file" multiple hidden disabled></label>
+      <button id="motion" hidden>Activer le lancer</button>
+    </div>
+    <ul class="files" id="sent"></ul>
+  </section>
+  <section id="recv-panel" hidden>
+    <div id="stage"><p class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg>Vos fichiers s'afficheront ici</p></div>
+    <ul class="files" id="inbox"></ul>
+  </section>
+</div>
+</main>
+<script src="qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,22 +1,13 @@
 {
-  "name": "envoi",
+  "name": "envoi-direct",
   "version": "1.0.0",
-  "description": "",
-  "directories": {
-    "test": "test"
-  },
+  "private": true,
+  "type": "module",
   "scripts": {
-    "test": "python3 test/e2e.py",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "dev": "node dev.js",
+    "test": "python3 test/e2e.py"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "devDependencies": {
-    "wrangler": "^4.174.0"
-  },
-  "dependencies": {
-    "qrcode-generator": "^2.0.4"
+  "engines": {
+    "node": ">=20"
   }
 }

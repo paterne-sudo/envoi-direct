@@ -8,29 +8,47 @@ const role = /^[a-f0-9]{32}$/.test(joined) ? "guest" : "host";
 const room = role === "guest" ? joined
   : sessionStorage.room || (sessionStorage.room = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""));
 
-let ws, pc, channel, pending = [];
+let pc, channel, peer, pending = [], offeredAt = 0;
+const me = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const open = () => channel?.readyState === "open";
 const status = (t) => ($("status").textContent = t);
-const signal = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+const other = role === "host" ? "guest" : "host";
 
-function connect() {
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/${room}?role=${role}`);
-  let chain = Promise.resolve(); // traiter les messages dans l'ordre
-  ws.onmessage = (e) => { if (e.data !== "pong") chain = chain.then(() => onSignal(JSON.parse(e.data))).catch(console.error); };
-  ws.onclose = (e) => {
-    if (e.code === 4000) return status("Cette session a été ouverte ailleurs.");
-    // le téléphone ne se reconnecte que si le lien direct est perdu
-    const retry = () => (role === "guest" && open() ? setTimeout(retry, 3000) : connect());
-    setTimeout(retry, 1500);
-  };
+// Mise en relation : on dépose et on relève de petits messages sur /api/signal
+const signal = (msg) =>
+  fetch("/api/signal", { method: "POST", body: JSON.stringify({ room, to: other, msg }) }).catch(console.error);
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function connect() {
+  let helloAt = 0;
+  for (;;) {
+    // une fois connecté, seul l'ordinateur vérifie de temps en temps qu'aucun téléphone n'est revenu
+    if (open() && (role === "guest" || document.hidden)) {
+      await wait(2000);
+      continue;
+    }
+    try {
+      if (role === "guest" && !open() && Date.now() - helloAt > 8000) {
+        helloAt = Date.now();
+        await signal({ type: "hello", id: me });
+      }
+      const res = await fetch(`/api/signal?room=${room}&role=${role}`);
+      if (!res.ok) throw new Error(res.status);
+      for (const m of await res.json()) await onSignal(m).catch(console.error);
+    } catch (e) {
+      console.error(e);
+      status("Service de connexion indisponible. Nouvel essai…");
+      await wait(5000);
+    }
+    await wait(open() ? 15000 : 1500);
+  }
 }
-setInterval(() => ws.readyState === 1 && ws.send("ping"), 30000);
 
 function newPeer() {
   pc?.close();
   pending = [];
   const p = (pc = new RTCPeerConnection({ iceServers: ICE }));
-  p.onicecandidate = (e) => e.candidate && signal({ type: "ice", candidate: e.candidate });
+  p.onicecandidate = (e) => e.candidate && signal({ type: "ice", id: peer, candidate: e.candidate });
   p.onconnectionstatechange = () => {
     if (p !== pc || p.connectionState !== "failed") return;
     status("Connexion impossible. Essayez avec les deux appareils sur le même Wi-Fi.");
@@ -38,14 +56,22 @@ function newPeer() {
 }
 
 async function onSignal(m) {
-  if (m.type === "ready") {
-    if (m.by === "host" && open()) return;
+  if (m.type === "hello") {
+    // même téléphone : ne pas recommencer une connexion ouverte ou en cours
+    if (m.id === peer && (open() || Date.now() - offeredAt < 20000)) return;
+    peer = m.id;
+    offeredAt = Date.now();
     newPeer();
     setup(pc.createDataChannel("files"));
     await pc.setLocalDescription();
-    signal({ type: "sdp", sdp: pc.localDescription });
-  } else if (m.type === "sdp") {
+    await signal({ type: "sdp", id: peer, sdp: pc.localDescription });
+    return;
+  }
+  if (m.id !== (role === "host" ? peer : me)) return;
+  if (role === "guest") peer = me;
+  if (m.type === "sdp") {
     if (m.sdp.type === "offer") {
+      if (open()) return;
       newPeer();
       pc.ondatachannel = (e) => setup(e.channel);
     }
@@ -53,7 +79,7 @@ async function onSignal(m) {
     for (const c of pending.splice(0)) await pc.addIceCandidate(c);
     if (m.sdp.type === "offer") {
       await pc.setLocalDescription();
-      signal({ type: "sdp", sdp: pc.localDescription });
+      await signal({ type: "sdp", id: me, sdp: pc.localDescription });
     }
   } else if (m.type === "ice") {
     pc?.remoteDescription ? await pc.addIceCandidate(m.candidate) : pending.push(m.candidate);
@@ -83,10 +109,11 @@ function setup(ch) {
     acked?.(false);
     file?.row.fail();
     ready(false);
+    peer = null;
     if (role === "host") {
       $("host").hidden = false;
       $("share").hidden = true;
-    } else ws.close(); // relance la mise en relation
+    }
   };
   ch.onmessage = ({ data }) => {
     if (data === "ok") return acked?.(true); // l'autre appareil confirme la réception

@@ -6,6 +6,9 @@ files = []
 for name, n in [("photo.jpg", 3_000_000), ("vidéo longue.mp4", 25_000_000), ("vide.txt", 0)]:
     p = os.path.join(d, name); open(p, "wb").write(os.urandom(n)); files.append(p)
 h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+def ready(page):
+    page.wait_for_selector("#files:enabled", state="attached", timeout=20000)
+    if page.locator("#welcome").is_visible(): page.click("#welcome")
 with sync_playwright() as s:
     b = s.chromium.launch(args=["--disable-features=WebRtcHideLocalIpsWithMdns"])
     pc = b.new_context(accept_downloads=True).new_page()
@@ -13,7 +16,7 @@ with sync_playwright() as s:
     room = pc.evaluate("sessionStorage.room")
     tel = b.new_context(accept_downloads=True, viewport={"width": 390, "height": 800}).new_page()
     tel.goto("http://localhost:8787/#" + room)
-    tel.wait_for_selector("#files:enabled", state="attached", timeout=20000)
+    ready(tel)
     for attempt in range(2):
         tel.set_input_files("#files", files)
         tel.wait_for_selector("#all", state="visible")
@@ -26,7 +29,7 @@ with sync_playwright() as s:
             assert h(dl.value.path()) == h(p), p
         print("transfert OK", attempt)
         if attempt == 0:
-            tel.reload(); tel.wait_for_selector("#files:enabled", state="attached", timeout=20000)
+            tel.reload(); ready(tel)
             print("reconnexion OK")
     pc.click("#tab-send")
     pc.set_input_files("#files", files)
@@ -61,7 +64,7 @@ with sync_playwright() as s:
     tel2 = b.new_context(viewport={"width": 390, "height": 800}).new_page()
     start = time.time()
     tel2.goto("http://localhost:8787/#" + new)
-    tel2.wait_for_selector("#files:enabled", state="attached", timeout=20000)
+    ready(tel2)
     print(f"connexion en {time.time() - start:.1f} s (local)")
     tel2.wait_for_timeout(300); tel2.screenshot(path="/tmp/tel.png")
     pc.click("#leave")

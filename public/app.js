@@ -128,6 +128,7 @@ function setup(ch) {
     loading(0);
     $("rescan").hidden = true;
     $("leave").hidden = false;
+    if (role === "guest" && window.DeviceMotionEvent?.requestPermission && !asked) $("welcome").hidden = false;
     document.body.classList.add("on");
     $("host").hidden = true;
     $("share").hidden = false;
@@ -144,6 +145,7 @@ function setup(ch) {
     ready(false);
     peer = null;
     $("leave").hidden = true;
+    $("welcome").hidden = true;
     if (role === "host") showHost();
     else $("rescan").hidden = false;
   };
@@ -310,6 +312,7 @@ function showHost() {
 
 // Envoi : une pile de fichiers, envoyés un par un
 let deck = [], busy = false, acked, shown;
+let asked = false;
 
 function render() {
   if (shown) URL.revokeObjectURL(shown);
@@ -342,7 +345,13 @@ async function launch() {
     // l'animation reste visible un instant, même pour un petit fichier
     const seen = new Promise((r) => setTimeout(r, 500));
     await send(f, { ...row, progress });
-    ok = await arrived;
+    let timer, idle = 0;
+    const silent = new Promise((r) => (timer = setInterval(() => {
+      idle = channel?.bufferedAmount ? 0 : idle + 1;
+      if (idle >= 20) r(false); // 20 s après le dernier octet parti, sans réponse
+    }, 1000)));
+    ok = await Promise.race([arrived, silent]);
+    clearInterval(timer);
     await seen;
   } catch {}
   $("drop").classList.remove("sending");
@@ -371,7 +380,8 @@ $("send").onclick = launch;
 $("all").onclick = async () => { while (await launch()); };
 
 const drop = $("drop");
-drop.onclick = () => !deck.length && $("files").click();
+// le rectangle est relié au champ fichier : toucher ouvre toujours le choix, sauf pendant un envoi
+drop.onclick = (e) => { if (busy) e.preventDefault(); };
 drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
 drop.ondragleave = () => drop.classList.remove("over");
 drop.ondrop = (e) => {
@@ -389,7 +399,7 @@ addEventListener("pointerup", (e) => {
 
 let lastFlick = 0;
 // seuil plus bas hors iPhone : le geste n'y déclenchait pas l'envoi
-const FLICK = window.DeviceMotionEvent?.requestPermission ? 18 : 12;
+const FLICK = /iPhone|iPod/.test(navigator.userAgent) ? 18 : 12;
 function onMotion({ acceleration: a, accelerationIncludingGravity: g }) {
   let force = 0;
   if (a && a.x !== null) force = Math.hypot(a.x, a.y, a.z);
@@ -403,13 +413,15 @@ function onMotion({ acceleration: a, accelerationIncludingGravity: g }) {
 if (role === "host") {
   // pas de lancer sur un ordinateur
 } else if (window.DeviceMotionEvent?.requestPermission) {
-  // iPhone impose un toucher avant d'ouvrir le capteur : on profite du premier, quel qu'il soit
-  const ask = (e) =>
-    e.target.closest("#rescan") || DeviceMotionEvent.requestPermission().then((answer) => {
-      removeEventListener("click", ask, true);
+  // iPhone impose un toucher avant d'ouvrir le capteur. Il a son propre écran, pour que la
+  // demande ne tombe jamais pendant le choix ou l'envoi d'un fichier.
+  $("welcome").onclick = () => {
+    asked = true;
+    $("welcome").hidden = true;
+    DeviceMotionEvent.requestPermission().then((answer) => {
       if (answer === "granted") addEventListener("devicemotion", onMotion);
-    }).catch(console.error); // refusé par le navigateur : nouvel essai au toucher suivant
-  addEventListener("click", ask, true);
+    }).catch(console.error);
+  };
 } else addEventListener("devicemotion", onMotion);
 
 $("hint").textContent = role === "guest" ? "Touchez Envoyer, glissez vers le haut ou lancez le téléphone" : "Cliquez sur Envoyer pour l'expédier au téléphone";

@@ -64,7 +64,11 @@ function newPeer() {
   const p = (pc = new RTCPeerConnection({ iceServers: ICE }));
   p.onicecandidate = (e) => e.candidate && signal({ type: "ice", id: peer, candidate: e.candidate });
   p.onconnectionstatechange = () => {
+    // réseau coupé ou navigateur tué : on attend 8 s avant de considérer l'autre appareil parti
+    if (p === pc && p.connectionState === "disconnected")
+      setTimeout(() => p === pc && p.connectionState !== "connected" && lost(), 8000);
     if (p !== pc || p.connectionState !== "failed") return;
+    lost();
     status("Connexion impossible. Essayez avec les deux appareils sur le même Wi-Fi.");
     loading(0);
   };
@@ -144,6 +148,7 @@ function setup(ch) {
     if (typeof data === "string") {
       const meta = JSON.parse(data);
       if (meta.type === "bye") return disconnect(false);
+      if (meta.type === "gone") return lost();
       // l'autre appareil a changé d'onglet : on prend le rôle complémentaire
       if (meta.type === "tab") return show(meta.tab === "send" ? "recv" : "send");
       file = { ...meta, parts: [], got: 0, row: addRow("inbox", meta.name), ring: xfer("incoming", "Réception en cours…") };
@@ -201,18 +206,20 @@ function xfer(id, title) {
   box.querySelector("span").textContent = title;
   const set = (v) => {
     const pct = Math.min(100, Math.round(v * 100));
-    box.querySelector(".fg").style.strokeDashoffset = 100 - pct;
+    box.querySelector(".water").style.height = pct + "%";
     box.querySelector("b").textContent = pct + " %";
   };
   set(0);
+  void box.offsetHeight; // part bien de zéro, même pour un petit fichier
   return set;
 }
 function xferDone(id, title) {
   const box = $(id);
   box.classList.add("done");
+  box.querySelector(".water").style.height = "100%";
   box.querySelector("b").textContent = "✓";
   box.querySelector("span").textContent = title;
-  timers[id] = setTimeout(() => (box.hidden = true), 900);
+  timers[id] = setTimeout(() => (box.hidden = true), 1500);
 }
 
 function preview(url, mime, name) {
@@ -272,13 +279,26 @@ function disconnect(notify) {
     status("En attente du téléphone…");
   } else {
     ended = true;
+    show("recv");
     status("Déconnecté. Scannez à nouveau le code.");
   }
 }
 $("leave").onclick = () => disconnect(true);
 
+// L'autre appareil est parti sans bouton : même code, pour qu'il puisse revenir
+function lost() {
+  const ch = channel;
+  if (!ch) return;
+  ch.onclose();
+  channel = null;
+  ch.close();
+}
+// page fermée ou rechargée : prévenir l'autre appareil tout de suite
+addEventListener("pagehide", () => open() && channel.send(JSON.stringify({ type: "gone" })));
+
 // Écran du code ; les fichiers déjà reçus restent accessibles en dessous
 function showHost() {
+  show("recv");
   $("host").hidden = false;
   $("share").hidden = !$("inbox").children.length;
 }
@@ -306,7 +326,7 @@ async function launch() {
   const ring = xfer("flight", "Envoi en cours…");
   const progress = (v) => {
     row.progress(v);
-    ring(v);
+    ring(v * 0.95);
   };
   $("drop").classList.add("sending");
   navigator.vibrate?.(40);
@@ -322,7 +342,7 @@ async function launch() {
   $("drop").classList.remove("sending");
   if (ok) {
     xferDone("flight", "Envoyé !");
-    await wait(700);
+    await wait(1200);
     deck.shift();
   } else {
     $("flight").hidden = true;

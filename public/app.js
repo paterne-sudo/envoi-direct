@@ -53,7 +53,7 @@ async function connect() {
       await wait(5000);
     }
     // rapide pendant qu'on se connecte, plus lent en attente pour économiser le quota gratuit
-      const was = open(), until = Date.now() + (was ? 15000 : role === "guest" || Date.now() - helloSeenAt < 20000 ? 300 : 1000);
+      const was = open(), until = Date.now() + (was ? 15000 : role === "guest" || Date.now() - helloSeenAt < 20000 ? 250 : document.hidden ? 2000 : 600);
       do await wait(250); while (Date.now() < until && open() === was && !ended);
   }
 }
@@ -61,7 +61,7 @@ async function connect() {
 function newPeer() {
   pc?.close();
   pending = [];
-  const p = (pc = new RTCPeerConnection({ iceServers: ICE }));
+  const p = (pc = new RTCPeerConnection({ iceServers: ICE, iceCandidatePoolSize: 2 }));
   p.onicecandidate = (e) => e.candidate && signal({ type: "ice", id: peer, candidate: e.candidate });
   p.onconnectionstatechange = () => {
     // réseau coupé ou navigateur tué : on attend 8 s avant de considérer l'autre appareil parti
@@ -115,7 +115,7 @@ async function onSignal(m) {
 function setup(ch) {
   channel = ch;
   ch.binaryType = "arraybuffer";
-  ch.bufferedAmountLowThreshold = 1024 * 1024;
+  ch.bufferedAmountLowThreshold = 2 * 1024 * 1024;
   let file = null;
   const ready = (on) => {
     $("files").disabled = !on;
@@ -219,7 +219,7 @@ function xferDone(id, title) {
   box.querySelector(".water").style.height = "100%";
   box.querySelector("b").textContent = "✓";
   box.querySelector("span").textContent = title;
-  timers[id] = setTimeout(() => (box.hidden = true), 1500);
+  timers[id] = setTimeout(() => (box.hidden = true), 900);
 }
 
 function preview(url, mime, name) {
@@ -312,6 +312,7 @@ function render() {
   const some = deck.length > 0;
   $("card").hidden = $("send").hidden = $("hint").hidden = !some;
   $("choose").hidden = some;
+  $("drop").classList.toggle("loaded", some);
   $("card").replaceChildren();
   if (some) $("card").append(preview((shown = URL.createObjectURL(deck[0])), deck[0].type, deck[0].name));
   $("all").textContent = `Tout envoyer (${deck.length})`;
@@ -334,7 +335,7 @@ async function launch() {
   try {
     const arrived = new Promise((r) => (acked = r));
     // l'animation reste visible un instant, même pour un petit fichier
-    const seen = new Promise((r) => setTimeout(r, 1100));
+    const seen = new Promise((r) => setTimeout(r, 500));
     await send(f, { ...row, progress });
     ok = await arrived;
     await seen;
@@ -342,7 +343,7 @@ async function launch() {
   $("drop").classList.remove("sending");
   if (ok) {
     xferDone("flight", "Envoyé !");
-    await wait(1200);
+    await wait(500);
     deck.shift();
   } else {
     $("flight").hidden = true;
@@ -387,8 +388,8 @@ const FLICK = window.DeviceMotionEvent?.requestPermission ? 18 : 12;
 function onMotion({ acceleration: a, accelerationIncludingGravity: g }) {
   let force = 0;
   if (a && a.x !== null) force = Math.hypot(a.x, a.y, a.z);
-  // certains Android ne donnent que la mesure avec la pesanteur : on la retire
-  else if (g && g.x !== null) force = Math.abs(Math.hypot(g.x, g.y, g.z) - 9.81);
+  // certains Android ne remplissent que la mesure avec la pesanteur : on la retire
+  if (g && g.x !== null) force = Math.max(force, Math.abs(Math.hypot(g.x, g.y, g.z) - 9.81));
   if (force > FLICK && Date.now() - lastFlick > 1500) {
     lastFlick = Date.now();
     launch();
@@ -397,14 +398,13 @@ function onMotion({ acceleration: a, accelerationIncludingGravity: g }) {
 if (role === "host") {
   // pas de lancer sur un ordinateur
 } else if (window.DeviceMotionEvent?.requestPermission) {
-  // iPhone : le capteur demande une autorisation
-  $("motion").hidden = false;
-  $("motion").onclick = async () => {
-    if ((await DeviceMotionEvent.requestPermission()) === "granted") {
-      addEventListener("devicemotion", onMotion);
-      $("motion").hidden = true;
-    }
-  };
+  // iPhone impose un toucher avant d'ouvrir le capteur : on profite du premier, quel qu'il soit
+  const ask = () =>
+    DeviceMotionEvent.requestPermission().then((answer) => {
+      removeEventListener("click", ask, true);
+      if (answer === "granted") addEventListener("devicemotion", onMotion);
+    }).catch(console.error); // refusé par le navigateur : nouvel essai au toucher suivant
+  addEventListener("click", ask, true);
 } else addEventListener("devicemotion", onMotion);
 
 $("hint").textContent = role === "guest" ? "Touchez Envoyer, glissez vers le haut ou lancez le téléphone" : "Cliquez sur Envoyer pour l'expédier au téléphone";
@@ -415,17 +415,22 @@ async function send(f, row) {
   if (!open()) throw new Error("fermé");
   ch.send(JSON.stringify({ name: f.name, size: f.size, mime: f.type }));
   const size = Math.min(CHUNK, pc.sctp?.maxMessageSize || 16384);
-  for (let at = 0; at < f.size; at += size) {
-    if (ch.bufferedAmount > 4 * 1024 * 1024) {
-      await new Promise((ok, ko) => {
-        const end = (fn) => () => { ch.removeEventListener("bufferedamountlow", low); ch.removeEventListener("close", closed); fn(); };
-        const low = end(ok), closed = end(ko);
-        ch.addEventListener("bufferedamountlow", low);
-        ch.addEventListener("close", closed);
-      });
+  // lire le fichier par blocs de 1 Mo, bien moins coûteux qu'une lecture par morceau
+  const BLOCK = 16 * size;
+  for (let start = 0; start < f.size; start += BLOCK) {
+    const block = await f.slice(start, start + BLOCK).arrayBuffer();
+    for (let at = 0; at < block.byteLength; at += size) {
+      if (ch.bufferedAmount > 8 * 1024 * 1024) {
+        await new Promise((ok, ko) => {
+          const end = (fn) => () => { ch.removeEventListener("bufferedamountlow", low); ch.removeEventListener("close", closed); fn(); };
+          const low = end(ok), closed = end(ko);
+          ch.addEventListener("bufferedamountlow", low);
+          ch.addEventListener("close", closed);
+        });
+      }
+      ch.send(new Uint8Array(block, at, Math.min(size, block.byteLength - at)));
     }
-    ch.send(await f.slice(at, at + size).arrayBuffer());
-    row.progress((at + size) / f.size);
+    row.progress(Math.min(1, (start + block.byteLength) / f.size));
   }
   row.done();
 }

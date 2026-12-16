@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { GET, POST } from "./api/signal.js";
 
-const files = { "/": ["index.html", "text/html; charset=utf-8"], "/app.js": ["app.js", "text/javascript"], "/qrcode.js": ["qrcode.js", "text/javascript"] };
+const files = { "/": ["index.html", "text/html; charset=utf-8"], "/app.js": ["app.js", "text/javascript"], "/qrcode.js": ["qrcode.js", "text/javascript"], "/jsqr.js": ["jsqr.js", "text/javascript"] };
 
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");

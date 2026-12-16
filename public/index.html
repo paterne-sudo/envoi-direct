@@ -15,7 +15,7 @@
   .doc{font-size:64px;word-break:break-all;padding:16px} .doc small{display:block;font:15px system-ui,sans-serif}
   /* Ordinateur : sombre, halos verts */
   .host{color:#fff;background:radial-gradient(circle at 0 0,#8bbf1a66,transparent 32%),radial-gradient(circle at 100% 100%,#a3c41a77,transparent 36%),#121312}
-  .host header{background:#ffffff0f;border:1px solid #ffffff22;border-radius:99px;padding:8px 8px 8px 24px;max-width:600px;margin:auto}
+  .host header{background:#ffffff0f;border:1px solid #ffffff22;border-radius:99px;padding:8px 8px 8px 24px;max-width:600px;margin:0 auto}
   .host h1::before{content:"➚ ";color:#a8ff8a}
   .host #status{background:#a8ff8a;color:#101510;font-weight:600;box-shadow:0 0 24px #a8ff8a66}
   .host h2{font-size:clamp(28px,4vw,40px);margin:40px 0 8px} .host .sub{color:#aaa;margin:0 0 28px}
@@ -33,7 +33,9 @@
    
   .pick.off{opacity:.4}
   main{display:flex;flex-direction:column;min-height:100dvh}
-  main>*{flex-shrink:0} header,#loading,#host,#share{width:100%}
+  main>*{flex-shrink:0} header,#loading,#host,#rescan,#share{width:100%}
+  #rescan{margin:56px 0 24px} #scan{background:#a8ff8a;color:#101510;font-size:19px;padding:20px 32px;box-shadow:0 10px 30px #a8ff8a55}
+  #video{display:block;width:100%;max-width:420px;aspect-ratio:1;object-fit:cover;margin:0 auto 16px;border:3px solid #a8ff8a}
   #leave{margin:auto auto 8px;background:#ff5a5f;color:#fff}
   #share{margin-bottom:40px}
   body:not(.on) #tabs{display:none}
@@ -102,6 +104,12 @@
     <div class="step main"><b>Scannez pour commencer</b><div id="qr"></div><button id="copy">Copier le lien</button></div>
     <div class="step"><b>Étape 2</b><h3>Lancez</h3><p>Envoyez du téléphone vers l'ordinateur, ou l'inverse.</p></div>
   </div>
+</div>
+<div id="rescan" hidden>
+  <h2>Connectez-vous pour envoyer et recevoir</h2>
+  <p id="scan-text" class="sub">Affichez le code QR sur l'ordinateur, puis scannez-le.</p>
+  <div id="scanner" hidden><video id="video" playsinline muted></video><button id="scan-stop" class="ghost">Annuler</button></div>
+  <button id="scan">📷 Scanner le code QR</button>
 </div>
 <div id="share" hidden>
   <div id="tabs" role="tablist">

@@ -4,9 +4,11 @@ const ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];
 const CHUNK = 64 * 1024;
 
 const joined = location.hash.slice(1);
-const role = /^[a-f0-9]{32}$/.test(joined) ? "guest" : "host";
+const scanned = /^[a-f0-9]{32}$/.test(joined);
+// un téléphone ouvert sans code n'affiche pas de code QR : il en scanne un
+const role = scanned || /iPhone|iPod|Android.+Mobile/.test(navigator.userAgent) ? "guest" : "host";
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
-let room = role === "guest" ? joined : sessionStorage.room || (sessionStorage.room = hex(16));
+let room = role === "guest" ? (scanned ? joined : "") : sessionStorage.room || (sessionStorage.room = hex(16));
 let ended = false, helloSeenAt = 0, slow;
 
 let pc, channel, peer, pending = [], offeredAt = 0;
@@ -124,6 +126,7 @@ function setup(ch) {
   ch.onopen = () => {
     status("● Connecté");
     loading(0);
+    $("rescan").hidden = true;
     $("leave").hidden = false;
     document.body.classList.add("on");
     $("host").hidden = true;
@@ -142,6 +145,7 @@ function setup(ch) {
     peer = null;
     $("leave").hidden = true;
     if (role === "host") showHost();
+    else $("rescan").hidden = false;
   };
   ch.onmessage = ({ data }) => {
     if (data === "ok") return acked?.(true); // l'autre appareil confirme la réception
@@ -280,7 +284,8 @@ function disconnect(notify) {
   } else {
     ended = true;
     show("recv");
-    status("Déconnecté. Scannez à nouveau le code.");
+    status("Non connecté");
+    $("rescan").hidden = false;
   }
 }
 $("leave").onclick = () => disconnect(true);
@@ -399,8 +404,8 @@ if (role === "host") {
   // pas de lancer sur un ordinateur
 } else if (window.DeviceMotionEvent?.requestPermission) {
   // iPhone impose un toucher avant d'ouvrir le capteur : on profite du premier, quel qu'il soit
-  const ask = () =>
-    DeviceMotionEvent.requestPermission().then((answer) => {
+  const ask = (e) =>
+    e.target.closest("#rescan") || DeviceMotionEvent.requestPermission().then((answer) => {
       removeEventListener("click", ask, true);
       if (answer === "granted") addEventListener("devicemotion", onMotion);
     }).catch(console.error); // refusé par le navigateur : nouvel essai au toucher suivant
@@ -448,9 +453,70 @@ if (role === "host") {
   drawQR();
   $("host").hidden = false;
   status("En attente du téléphone…");
-} else {
+} else if (scanned) {
   status("Connexion…");
   loading(10, "Connexion à l'ordinateur…");
+} else {
+  status("Non connecté");
+  $("rescan").hidden = false;
 }
 addEventListener("hashchange", () => location.reload());
-connect();
+if (room) connect();
+
+// Scanner le code QR depuis la page, sans quitter le site
+let camera;
+function stopScan() {
+  camera?.getTracks().forEach((t) => t.stop());
+  camera = null;
+  $("scanner").hidden = true;
+  $("scan").hidden = false;
+}
+const script = (src) => new Promise((ok, ko) => document.head.append(Object.assign(document.createElement("script"), { src, onload: ok, onerror: ko })));
+async function scan() {
+  $("scan").hidden = true;
+  $("scan-text").textContent = "Visez le code QR affiché sur l'ordinateur";
+  try {
+    if (!window.jsQR) await script("jsqr.js");
+    camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    const video = $("video"), canvas = document.createElement("canvas");
+    video.srcObject = camera;
+    $("scanner").hidden = false;
+    await video.play();
+    const stream = camera;
+    while (camera === stream) {
+      await wait(200);
+      if (!video.videoWidth) continue;
+      const k = Math.min(1, 800 / video.videoWidth);
+      canvas.width = video.videoWidth * k;
+      canvas.height = video.videoHeight * k;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const found = jsQR(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height)?.data;
+      if (!found) continue;
+      // on n'accepte que les codes de ce site
+      const next = found.startsWith(location.origin + "/#") && found.slice(location.origin.length + 2);
+      if (/^[a-f0-9]{32}$/.test(next)) return join(next);
+      $("scan-text").textContent = "Ce code n'est pas un code Envoi direct";
+    }
+  } catch (e) {
+    console.error(e);
+    stopScan();
+    $("scan-text").textContent = "Caméra indisponible. Autorisez-la, ou scannez avec l'appareil photo du téléphone.";
+  }
+}
+// nouvelle connexion sans recharger : les fichiers reçus restent affichés
+function join(next) {
+  stopScan();
+  history.replaceState(null, "", "#" + next);
+  const idle = ended || !room;
+  room = next;
+  ended = false;
+  peer = null;
+  pending = [];
+  $("rescan").hidden = true;
+  status("Connexion…");
+  loading(10, "Connexion à l'ordinateur…");
+  if (idle) connect();
+}
+$("scan").onclick = scan;
+$("scan-stop").onclick = stopScan;
